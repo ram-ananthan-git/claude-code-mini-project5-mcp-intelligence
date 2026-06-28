@@ -67,4 +67,51 @@ class IncidentTriageWorkflow(BaseWorkflow):
         Returns:
             IncidentReport dict.
         """
-        raise NotImplementedError("Task 4: implement IncidentTriageWorkflow.execute()")
+        try:
+            rate_30min = db_tools.get_error_rate(service_name, window_minutes=30)
+        except Exception as exc:
+            print(f"[incident_triage] get_error_rate(30min) failed: {exc}", file=__import__("sys").stderr)
+            rate_30min = {}
+
+        try:
+            commits = github_tools.search_recent_commits(
+                self.mcp, self.config.GITHUB_REPO, service_name, hours=4
+            )
+        except Exception as exc:
+            print(f"[incident_triage] search_recent_commits failed: {exc}", file=__import__("sys").stderr)
+            commits = []
+
+        try:
+            bugs = github_tools.get_priority_issues(
+                self.mcp, self.config.GITHUB_REPO, labels=["bug", service_name]
+            )
+        except Exception as exc:
+            print(f"[incident_triage] get_priority_issues failed: {exc}", file=__import__("sys").stderr)
+            bugs = []
+
+        try:
+            rate_now = db_tools.get_error_rate(service_name, window_minutes=5)
+        except Exception as exc:
+            print(f"[incident_triage] get_error_rate(5min) failed: {exc}", file=__import__("sys").stderr)
+            rate_now = {}
+
+        prompt = self._load_prompt("incident_triage.txt")
+        prompt = prompt.replace("{{SERVICE_NAME}}", service_name)
+        prompt = prompt.replace("{{ERROR_RATE_30MIN}}", json.dumps(rate_30min, indent=2))
+        prompt = prompt.replace("{{ERROR_RATE_NOW}}", json.dumps(rate_now, indent=2))
+        prompt = prompt.replace("{{RECENT_COMMITS}}", json.dumps(commits, indent=2))
+        prompt = prompt.replace("{{OPEN_BUGS}}", json.dumps(bugs, indent=2))
+
+        raw = self.mcp.ask(prompt)
+
+        # Strip markdown code fences if Claude wraps the JSON
+        stripped = raw.strip()
+        if stripped.startswith("```"):
+            stripped = stripped.split("\n", 1)[-1]
+            stripped = stripped.rsplit("```", 1)[0].strip()
+
+        try:
+            return json.loads(stripped)
+        except json.JSONDecodeError:
+            print(f"[incident_triage] invalid JSON from Claude:\n{raw}", file=__import__("sys").stderr)
+            return {**ESCALATE_FALLBACK, "service": service_name}
