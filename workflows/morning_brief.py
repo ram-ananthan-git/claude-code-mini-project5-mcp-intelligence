@@ -45,4 +45,46 @@ class MorningBriefWorkflow(BaseWorkflow):
         Returns:
             str: The formatted markdown brief.
         """
-        raise NotImplementedError("Task 3: implement MorningBriefWorkflow.execute()")
+        prs = github_tools.get_open_prs(self.mcp, self.config.GITHUB_REPO)
+        issues = github_tools.get_priority_issues(self.mcp, self.config.GITHUB_REPO)
+        alerts = db_tools.get_overnight_alerts()
+
+        def _format_prs(data: list) -> str:
+            if not data:
+                return "No data returned from get_open_prs"
+            lines = []
+            for pr in data:
+                lines.append(
+                    f"#{pr['number']} — {pr['title']} by @{pr['author']} "
+                    f"({pr['days_open']} days, {pr['review_count']} reviews)"
+                )
+            return "\n".join(lines)
+
+        def _format_issues(data: list) -> str:
+            if not data:
+                return "No data returned from get_priority_issues"
+            lines = []
+            for issue in data:
+                lines.append(
+                    f"#{issue['number']} [{issue['priority']}] — {issue['title']} "
+                    f"| assigned: {issue['assignee']} ({issue['days_open']} days open)"
+                )
+            return "\n".join(lines)
+
+        def _format_alerts(data: list) -> str:
+            if not data:
+                return "No data returned from get_overnight_alerts"
+            lines = []
+            for alert in data:
+                lines.append(
+                    f"{alert['service']} — error rate {alert['error_rate']} "
+                    f"(baseline {alert['baseline']}, +{alert['delta_pct']}% at hour {alert['hour_utc']} UTC)"
+                )
+            return "\n".join(lines)
+
+        prompt = self._load_prompt("morning_brief.txt")
+        prompt = prompt.replace("{{PR_DATA}}", _format_prs(prs))
+        prompt = prompt.replace("{{ISSUE_DATA}}", _format_issues(issues))
+        prompt = prompt.replace("{{DB_ALERTS}}", _format_alerts(alerts))
+
+        return self.mcp.ask(prompt)
