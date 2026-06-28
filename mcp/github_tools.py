@@ -47,7 +47,46 @@ def get_open_prs(mcp: "MCPClient", repo: str, min_age_days: int = 1) -> list[dic
         - Calculate days_open from the 'created_at' timestamp in the response
         - Log the call with _audit.log() after it completes
     """
-    raise NotImplementedError("Task 2: implement get_open_prs()")
+    tool_input = {"repo": repo, "state": "open"}
+    t0 = time.monotonic()
+    try:
+        response = mcp.call("github_pull_requests", tool_input)
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        _audit.log(
+            workflow="github_tools",
+            tool="github_pull_requests",
+            tool_input=tool_input,
+            status="success",
+            duration_ms=duration_ms,
+        )
+    except Exception:
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        _audit.log(
+            workflow="github_tools",
+            tool="github_pull_requests",
+            tool_input=tool_input,
+            status="error",
+            duration_ms=duration_ms,
+        )
+        return []
+
+    now = datetime.now(timezone.utc)
+    result = []
+    for pr in response.get("pull_requests", []):
+        if pr.get("draft"):
+            continue
+        created_at = datetime.fromisoformat(pr["created_at"].replace("Z", "+00:00"))
+        days_open = (now - created_at).days
+        if days_open < min_age_days:
+            continue
+        result.append({
+            "number": pr["number"],
+            "title": pr["title"],
+            "author": pr["user"]["login"],
+            "days_open": days_open,
+            "review_count": len(pr.get("reviews", [])),
+        })
+    return result
 
 
 def get_priority_issues(
@@ -78,7 +117,53 @@ def get_priority_issues(
     """
     if labels is None:
         labels = ["P0", "P1"]
-    raise NotImplementedError("Task 2: implement get_priority_issues()")
+
+    tool_input = {"repo": repo, "state": "open"}
+    t0 = time.monotonic()
+    try:
+        response = mcp.call("github_issues", tool_input)
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        _audit.log(
+            workflow="github_tools",
+            tool="github_issues",
+            tool_input=tool_input,
+            status="success",
+            duration_ms=duration_ms,
+        )
+    except Exception:
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        _audit.log(
+            workflow="github_tools",
+            tool="github_issues",
+            tool_input=tool_input,
+            status="error",
+            duration_ms=duration_ms,
+        )
+        return []
+
+    now = datetime.now(timezone.utc)
+    priority_order = {label: i for i, label in enumerate(labels)}
+    result = []
+    for issue in response.get("issues", []):
+        issue_label_names = {lbl["name"] for lbl in issue.get("labels", [])}
+        matched = [lbl for lbl in labels if lbl in issue_label_names]
+        if not matched:
+            continue
+        priority = min(matched, key=lambda lbl: priority_order[lbl])
+        created_at = datetime.fromisoformat(issue["created_at"].replace("Z", "+00:00"))
+        days_open = (now - created_at).days
+        assignee_data = issue.get("assignee")
+        assignee = assignee_data["login"] if assignee_data else "unassigned"
+        result.append({
+            "number": issue["number"],
+            "title": issue["title"],
+            "priority": priority,
+            "assignee": assignee,
+            "days_open": days_open,
+        })
+
+    result.sort(key=lambda x: (priority_order[x["priority"]], -x["days_open"]))
+    return result
 
 
 def search_recent_commits(
@@ -112,4 +197,41 @@ def search_recent_commits(
         - Use mcp.call("github_commits", {"repo": repo, "path": f"services/{service}/"})
         - Filter by timestamp to only return commits within the last N hours
     """
-    raise NotImplementedError("Task 2: implement search_recent_commits()")
+    tool_input = {"repo": repo, "path": f"services/{service}/"}
+    t0 = time.monotonic()
+    try:
+        response = mcp.call("github_commits", tool_input)
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        _audit.log(
+            workflow="github_tools",
+            tool="github_commits",
+            tool_input=tool_input,
+            status="success",
+            duration_ms=duration_ms,
+        )
+    except Exception:
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        _audit.log(
+            workflow="github_tools",
+            tool="github_commits",
+            tool_input=tool_input,
+            status="error",
+            duration_ms=duration_ms,
+        )
+        return []
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    result = []
+    for commit in response.get("commits", []):
+        raw_ts = commit["commit"]["author"]["date"]
+        timestamp = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        if timestamp < cutoff:
+            continue
+        result.append({
+            "sha_short": commit["sha"][:7],
+            "author": commit["author"]["login"],
+            "message": commit["commit"]["message"].splitlines()[0],
+            "timestamp": timestamp.isoformat(),
+            "files_changed": len(commit.get("files", [])),
+        })
+    return result
